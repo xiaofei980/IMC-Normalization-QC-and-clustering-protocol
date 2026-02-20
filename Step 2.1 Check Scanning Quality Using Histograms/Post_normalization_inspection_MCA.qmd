@@ -1,0 +1,202 @@
+---
+title: "Raw_intensity_inspection"
+author: "Medis Collu Alcinkaya"
+date:  "January 2026"
+format: html
+editor: visual
+---
+
+```{r}
+library("dplyr")
+library(tidyr)
+library("readr")
+library("stringr")
+library(ggplot2)
+library(pheatmap)
+```
+
+```{r}
+
+celldata = read_csv("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/251002_normalised_concatenated_scaled_data_001threshold.csv")
+
+output_path = "/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/QC"
+
+```
+
+### Read and prepare data
+
+The input is the csv output of the normalization code. In this case after Xenon correction and 99th percentile scaling.
+
+### summarise markers (median, max, sd, outliers)
+
+```{r}
+celldata_long <- celldata %>%
+  # Remove domain and tehnical columns
+  select(-c(starts_with("MI_EPi"), starts_with("MI_Smoo"), "MI_Argon80", "MI_Xenon132", "MI_Xenon131", "MI_DNA1", "MI_DNA2")) %>%
+  select(starts_with("MI"), c(cell_ID, ROI_ID, MouseID, ExpGroup)) %>%
+  # Use only the markers columns for the long format 
+  pivot_longer(cols= starts_with("MI_"),
+               names_to = "Marker",
+               values_to = "Value")
+
+normalized_intenstiy_table <- celldata_long %>%
+  group_by(Marker) %>%
+  summarise(Median = format(median(Value), scientific=FALSE, 2),
+            Maximum = format(max(Value), scientific=FALSE, 2),
+            Sd = format(sd(Value), scientific=FALSE, 2),
+            # You can define the threshold for outliers
+            Outliers10 = sum(Value>10)) %>%
+  ungroup()
+ 
+normalized_intenstiy_table
+write.csv(normalized_intenstiy_table, row.names = FALSE, file.path(output_path, "normalized_marker_summary.csv"))
+```
+
+### Boxplot markers
+
+Observe overall trends of markers, which markers are highly expressed, which have more outliers
+
+```{r}
+# Plot marker intensities
+
+celldata_long %>% 
+  ggplot(aes(x= Marker, y= Value))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))+
+  labs(title= "Normalized marker intensities")
+
+ggsave(file.path(output_path, 'boxplot_normalizedmarker.png'), last_plot(), dpi=300)
+```
+
+### Histograms of markers per ROI
+
+This step is to have an overall idea of the marker intensity distributions. Important things to look for: Xenon and Argon distributions. These two markers are expected to have normal distributions because they are naturally in the cytof machine and are independent of the samples. Any deviation from normality may suggest technical error and warrants image inspection.
+
+You can also observe the differences in ROIs, for specific markers. (e.g. two ROIs that belong to A12 mouse have higher immune markers).
+
+```{r}
+# Plot marker histograms per ROI
+# Output is a pdf file inthe output_path, you won't see the plots in R
+pdf(file.path(output_path, "histograms_normalizedmarker_ROI.pdf"), width =14, height= 10)
+for (m in unique(celldata_long$Marker)) {
+  p <- celldata_long %>%
+    filter(Marker == m) %>%
+    ggplot(aes(x=Value))+
+      geom_histogram(bins=30) +
+    # keep scales="free" the scales of each plot is adjusted to its values 
+    # or default is scales = "fixed" same scales for each plot
+      facet_wrap(~ ROI_ID, scales = "free", ncol = 6)+
+      labs(title=m, x= "Intensity", y= "Count") +
+      theme_minimal()+
+      theme(axis.text.x= element_text(angle=30, hjust=1))
+  print(p)
+}
+dev.off()
+```
+
+### Identify outlier cells
+
+When I set the threshold to 10 (the 99th percentile value was set to 1), there are 22 cell-marker combinations that are above this threshold. I observe that Cell 2181 from A13_1 has high values for 6 markers for example, I can now inspect the image to see if it's biological or technical.
+
+```{r}
+# Identify the cells that have outlier values
+outliers <- celldata_long %>%
+  # Adjust outlier threshold 
+  filter(Value > 10) %>%
+  select(cell_ID, Marker, Value, ROI_ID, ExpGroup )
+outliers
+unique(outliers$cell_ID)
+```
+
+### Check neihgbors of artifacts for possible spillover
+
+IF you have identified a cell as an artifact after inspecting images, it's a good idea to check its neighbors as artifact pixels might be segmented in diffrent cells or because of possible spillover.
+
+```{r}
+
+```
+
+## Heatmaps 
+
+Visualizing median values of markers per ROI
+
+```{r}
+# Rearrange data for Heatmap with median values of markers per region
+#Convert to wide format then a matrix format
+celldata_heatmap_wide <- celldata_long %>%
+  group_by(ROI_ID, Marker) %>%
+  summarise(medians = median(Value), .groups = "drop") %>%
+  pivot_wider(
+    names_from = Marker,
+    values_from = medians
+  )
+
+celldata_heatmap_wide <-as.data.frame(celldata_heatmap_wide)
+rownames(celldata_heatmap_wide) <- celldata_heatmap_wide$ROI_ID #so it knows ROI_IDs as rows
+celldata_heatmap_wide$ROI_ID <- NULL
+celldata_heatmap_matrix <- as.matrix(celldata_heatmap_wide)
+```
+
+-   <div>
+
+    -   <div>
+
+        ```{r}
+        library(pheatmap)
+
+        # color BALT regions & exposure groups
+        balt_rows <- c("A3_ROI1", "A10_ROI4", "A12_ROI6", "A12_ROI7", "A12_ROI10", "A12_ROI11", "A13_ROI2")
+        exp_rows <- c("A8_ROI1", "A8_ROI2", "A8_ROI3", "A9_ROI8", "A9_ROI9", "A9_ROI10", "A9_ROI11", "A10_ROI6", "A10_ROI7", "A11_ROI13", "A11_ROI14", "A11_ROI15", "A12_ROI8", "A12_ROI9", "A13_ROI1", "A13_ROI3", "A14_ROI4", "A14_ROI5", "A10_ROI4", "A12_ROI6", "A12_ROI7", "A12_ROI10", "A12_ROI11", "A13_ROI2")
+
+        row_annotation <- data.frame(
+          balt = ifelse(rownames(celldata_heatmap_matrix) %in% balt_rows, "balt", "normal"),
+          exp = ifelse(rownames(celldata_heatmap_matrix) %in% exp_rows, "exposed", "control"))
+        rownames(row_annotation) <- rownames(celldata_heatmap_matrix)
+
+        row_colors <- list(
+          balt = c(normal = "white", balt = "red"),
+          exp = c(control = "white", exposed = "brown")
+        )
+
+        heatmap_colors <- colorRampPalette(c("lightyellow", "orange", "darkred"))(100)
+
+        # Create and save  heatmap
+        pdf(file.path(output_path, "heatmap_medianmarker_ROI.pdf"), width=12, height=10)
+        pheatmap(df_heatmap_matrix,
+                 cluster_rows = TRUE, # you can apply hierarchical clustering to the ROIs
+                 cluster_cols = FALSE,
+                 scale = "none", # you can scale by rows or columns 
+                 clustering_distance_rows = "euclidean",
+                 clustering_method = "complete",
+                 annotation_row = row_annotation,
+                 annotation_colors =row_colors,
+                 color=heatmap_colors,
+                 main = "Median Marker & ROIs",
+                 fontsize_row = 8,
+                 fontsize_col = 10,
+                 legend = TRUE)
+        dev.off()
+        ```
+
+        </div>
+
+    </div>
+
+PDL1 has an overall higher median value and it doesn't have outlier values as much. To better visualize I used the plot below and you can see the point where its peak is at a higher intenstiy than the other markers in general.
+
+```{r}
+highlight_marker <- "MI_PDL1"
+#Only markers without xenon argon 
+p<-ggplot(celldata_long,
+  aes(x=Value, color= Marker))+
+  geom_density()+ 
+  theme_minimal()+
+  facet_wrap(~ ROI_ID)+ #scales='free')+
+  scale_color_manual(values=setNames(
+    ifelse(unique(celldata_long$Marker) == highlight_marker,
+           "black", rainbow(length(unique(celldata_long$Marker))-1)),
+    unique(celldata_long$Marker)))+
+  coord_cartesian(xlim= c(0,0.75), ylim= c(0,20))
+p
+```

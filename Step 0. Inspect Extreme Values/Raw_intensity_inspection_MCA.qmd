@@ -1,0 +1,235 @@
+---
+title: "Raw_intensity_inspection"
+author: "Medis Collu Alcinkaya"
+date:  "January 2026"
+format: html
+editor: visual
+---
+
+```{r}
+library("dplyr")
+library(tidyr)
+library("readr")
+library("stringr")
+library(ggplot2)
+```
+
+```{r}
+# Define paths where your AllCellMask files are and where you want to save your output files to
+
+BASE ="/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile"
+experiment_path = file.path(BASE, "Normalization/AllCellsMask/")
+output_path = file.path(BASE, "Normalization/QC")
+
+
+BASE = "/Users/mediscollu/Desktop/internship/data/R_scripts"
+experiment_path = "/Users/mediscollu/Desktop/internship/data/R_scripts/all_files/"
+output_path = file.path(BASE, "QC_output/")
+
+csvfileNames = file.path(experiment_path, list.files(experiment_path))
+```
+
+### Read and prepare data
+
+The input is AllCellsMask.csv files obtained from CellProfiler after completing segmentation.
+
+```{r}
+# Read and concatentate mask files with raw values
+data_files <- list.files(path = experiment_path, pattern = "*AllCellsMask.csv$", full.names = TRUE)
+dfs <- lapply(data_files, function(f) {
+  df <- read_csv(f, show_col_types = FALSE)
+  # Add a column with mouse and ROI information
+  fname <- basename(f)
+  df$filename <- fname
+  return(df)
+})
+
+merged_df <- bind_rows(dfs)
+# merged_df is the raw concatenated mask files at this point
+
+# Organize 
+#Filename looks like this: ROINA_LUNG_E23A12_AP_ROI_010_10_AllCellsMask.csv
+# We want to have separate columns with ROI, Mouse ID information 
+
+# Shorten marker names
+colnames(merged_df) = str_remove(colnames(merged_df), "_c1") %>%
+    gsub(pattern = "Intensity_MeanIntensity", replacement = "MI")
+
+# Add ROI_ID, MouseID, cellID columns. filename column contains these info
+merged_df <- merged_df %>%
+  mutate(
+    # Extract the sample number after "A" (e.g., A6, A12)
+    MouseID = str_extract(filename, "A\\d+"),
+    
+    # Extract ROI number after "ROI_" or "ROI" (drop leading zeros)
+    roi_num = str_extract(filename, "ROI_?0*\\d+") %>%
+              str_replace("ROI_?", "") %>%   # remove "ROI" or "ROI_"
+              as.integer(),                  # convert to integer
+
+    # Combine into desired format
+    ROI_ID = paste0(MouseID, "_ROI", roi_num),
+    # Exposure column: in this data E23_ is control and E23A is exposed samples
+    ExpGroup = case_when(
+      str_detect(filename, "E23_") ~ "Control",
+      str_detect(filename, "E23A") ~ "Exposure")
+    ) %>%
+  select(-roi_num)
+
+# Add unique cell ID across all samples 
+merged_df$cell_ID<-paste("Cell",1:nrow(merged_df),sep="")
+```
+
+### summarise markers (median, max, sd, outliers)
+
+```{r}
+merged_df_long <- merged_df %>%
+  # Remove domain and tehnical columns
+  select(-c(starts_with("MI_EPi"), starts_with("MI_Smoo"), "MI_Argon80", "MI_Xenon132", "MI_Xenon131", "MI_DNA1", "MI_DNA2")) %>%
+  select(starts_with("MI"), c(cell_ID, ROI_ID, MouseID, ExpGroup)) %>%
+  # Use only the markers columns for the long format 
+  pivot_longer(cols= starts_with("MI_"),
+               names_to = "Marker",
+               values_to = "Value")
+
+raw_intenstiy_table <- merged_df_long %>%
+  group_by(Marker) %>%
+  summarise(Median = format(median(Value), scientific=FALSE, 2),
+            Maximum = format(max(Value), scientific=FALSE, 2),
+            Sd = format(sd(Value), scientific=FALSE, 2),
+            # You can define the threshold for outliers
+            Outliers0.001 = sum(Value>0.001)) %>%
+  ungroup()
+ 
+raw_intenstiy_table
+write.csv(raw_intenstiy_table, row.names = FALSE, file.path(output_path, "raw_marker_summary.csv"))
+```
+
+### Boxplot markers
+
+Observe overall trends of markers, which markers are highly expressed, which have more outliers
+
+```{r}
+# Plot marker intensities
+
+merged_df_long %>% 
+  ggplot(aes(x= Marker, y= Value))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))+
+  labs(title= "Raw marker intensities")
+
+ggsave(file.path(output_path, 'boxplot_rawmarker.png'), last_plot(), dpi=300)
+```
+
+### Histograms of markers per ROI
+
+This step is to have an overall idea of the marker intensity distributions. Important things to look for: Xenon and Argondistributions. These two markers are expected to have normal distributions because they are naturally in the cytof machine and are independent of the samples. Any deviation from normality may suggest technical error and warrants image inspection.
+
+You can also observe the differences in ROIs, for specific markers. (e.g. ROIs that belong to A12 mouse have higher immune markers).
+
+```{r}
+# Plot marker histograms per ROI
+# Output is a pdf file inthe output_path, you won't see the plots in R
+pdf(file.path(output_path, "histograms_rawmarker_ROI.pdf"), width =14, height= 10)
+for (m in unique(merged_df_long$Marker)) {
+  p <- merged_df_long %>%
+    filter(Marker == m) %>%
+    ggplot(aes(x=Value))+
+      geom_histogram(bins=30) +
+    # keep scales="free" the scales of each plot is adjusted to its values 
+    # or default is scales = "fixed" same scales for each plot
+      facet_wrap(~ ROI_ID, scales = "free", ncol = 6)+
+      labs(title=m, x= "Intensity", y= "Count") +
+      theme_minimal()+
+      theme(axis.text.x= element_text(angle=30, hjust=1))
+  print(p)
+}
+dev.off()
+```
+
+### Identify outlier cells
+
+When I set the threshold to 0.0001, there are 17904 cell-marker combinations that are above this threhold. I observe that Cell 2181 from A13_1 has high values for 9 markers for example, I can now inspect the image to see if it's biological or technical.
+
+```{r}
+# Identify the cells that have outlier values
+outliers <- merged_df_long %>%
+  # Adjust outlier threshold 
+  filter(Value > 0.0005) %>%
+  select(cell_ID, Marker, Value, ROI_ID, ExpGroup )
+
+outliers
+#unique(outliers$cell_ID)
+```
+
+### Artifact cells and neighbors
+
+I'll proceed with Cell2181, let's say we identified this cell to be an artifact by the images. We will find neighboring cells by KDTree from library 'less'.
+
+```{r}
+# Cell2181 is row 2181 , so we can use indexes
+library(less)
+
+#identify the ROI where the artifact cell is and limit the KDtree to this ROI
+roi_id <- merged_df$ROI_ID[2181]
+roi_df <- merged_df %>% filter(ROI_ID == roi_id)
+#Columns 51, 52 are the Location_Center_X and Location_Center_Y
+coords_roi <- as.matrix(roi_df[, 51:52])
+
+#Generate KDtree
+kdt_roi <- KDTree$new(coords_roi)
+
+# we will look for the neighbors of Cell2181, the query will be it:
+query_point <- coords[2181, , drop = FALSE]
+
+neighs <- kdt_roi$query(query_point, k = 4)
+
+#Identify the neighboring 3 cells (1 one of them is the cell itself)
+neighs$nn.idx
+#Check the distances in case you want to limit the distances to neighbors 
+neighs$nn.dists
+```
+
+```{r}
+#Check if they are really neighbors
+merged_df %>%
+  filter(ROI_ID == roi_id) %>%
+  ggplot(aes(x = Location_Center_X, y = -Location_Center_Y)) +
+  geom_point(size = 0.1, color = "grey", alpha = 0.6) +
+  #Primary artifact cell is red
+  geom_point(data = merged_df %>%
+                       filter(cell_ID == "Cell2181"),
+             aes(x = Location_Center_X, y = -Location_Center_Y),
+             size = 0.3, color = "red", alpha = 0.8) +
+  #Neighboring cells are blue 
+    geom_point(data = merged_df %>%
+                       filter(cell_ID == "Cell2187"),
+             aes(x = Location_Center_X, y = -Location_Center_Y),
+             size = 0.3, color = "blue", alpha = 0.8) +
+    geom_point(data = merged_df %>%
+                       filter(cell_ID == "Cell2156"),
+             aes(x = Location_Center_X, y = -Location_Center_Y),
+             size = 0.3, color = "blue", alpha = 0.8) +
+      geom_point(data = merged_df %>%
+                       filter(cell_ID == "Cell2199"),
+             aes(x = Location_Center_X, y = -Location_Center_Y),
+             size = 0.3, color = "blue", alpha = 0.8) +
+  theme_classic(base_size = 10) +
+  facet_wrap(~ROI_ID) +
+  coord_fixed(ratio = 1)
+```
+
+```{r}
+# Check marker values that were high in cell2181, for these neighboring cells
+#I excluded Cell2199
+
+#Find the markers which were high in the artifact cell
+artifact_markers <- unique(outliers$Marker[outliers$cell_ID == "Cell2181"])
+
+#Inspect high values of the artifact cell in the neighboring cells
+merged_df_long %>% filter(cell_ID %in% c("Cell2181", "Cell2187", "Cell2156"), Marker %in% artifact_markers)
+
+# You can compare to the median, max values of the markers using this table
+raw_intensity_table
+
+```

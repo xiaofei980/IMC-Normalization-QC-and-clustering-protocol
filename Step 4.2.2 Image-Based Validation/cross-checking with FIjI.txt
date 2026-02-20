@@ -1,0 +1,63 @@
+
+
+
+# cross-checking in ImageJ
+
+```{r clusteroverlay function}
+# Get cluster overlay ----------------------------------------------------------
+# Description : For each of the given 'levels' in 'factor', binary images are
+#               created for every ROI where the locations of cells in this level
+#               are plotted as a white dot with size 'size'.
+# --- parameters ---
+# celldata  --> [dataframe] a dataframe with mean intensity data by marker
+# ROIdata   --> [dataframe] a dataframe with the filename of each ROI and its
+#               height and width in pixels
+# factor    --> [string] name of a column of 'dataframe' that acts as a factor
+# levels    --> [vector] a vector with levels of factor; cells belonging to
+#               one of these levels are included in the plot
+# size      --> [numeric] a number representing the size of the dots
+# << Output >>  Binary images for each ROI for each level in factor 
+plot.clusteroverlay = function(celldata, ROIdata, factor, levels, size = 1){
+  rootdir = create.resultsdir(path = OUTPUT_PATH, name = "ImageJ_Overlay")
+  
+  # Loop through ROIs
+  for(i in 1:nrow(ROIdata)){
+    # Create a directory for each ROI
+    directory = file.path(rootdir, ROIdata[i,1])
+    if (!dir.exists(directory)) dir.create(directory)
+    
+    for(k in 1:length(levels)){
+      # Select the cells that belong to this cluster
+      celldataTHR = celldata[which(celldata$filename == ROIdata$filename[i] &
+                                     celldata[,factor] == levels[k]),
+                             c(factor, "Location_Center_X", "Location_Center_Y")]
+      
+      xwidth = ROIdata$width[i]
+      ylength = ROIdata$height[i]
+      
+      # Plot the cell locations
+      p = ggplot(celldataTHR, aes(x=Location_Center_X, y=-Location_Center_Y)) + 
+        geom_point(color = "white", size = size) +
+        coord_cartesian(xlim = c(1, xwidth), ylim = c(-ylength, 0)) +
+        theme_set(theme_cowplot()) + theme_void() +
+        theme(plot.background=element_rect(fill = "grey"),
+              panel.background = element_rect(fill = 'black')) +
+        scale_x_continuous(expand=c(0,0)) +
+        scale_y_continuous(expand=c(0,0))
+      
+      filename = paste0(factor, "_cluster_", levels[k], ".png")
+      ggsave(plot = p, device = png, width = xwidth, height = ylength,
+             units = "px", limitsize = FALSE, filename = filename,
+             path = directory)
+    }
+  }
+}
+```
+
+```{r}
+plot.clusteroverlay(celldata = celldata, ROIdata = imagemetadata,
+                    factor = "anncluster", levels = unique(celldata$anncluster))
+plot.clusteroverlay(celldata = celldata, ROIdata = imagemetadata,
+                    factor = "k25", levels = unique(celldata$k25))
+```
+

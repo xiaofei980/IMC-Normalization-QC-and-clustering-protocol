@@ -1,0 +1,176 @@
+---
+title: "Normalization_MCA"
+format: html
+editor: visual
+---
+
+```{r}
+library(tidyr)
+library(dplyr)
+library(readr)
+```
+
+```{r}
+
+celldata <- read_csv("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Medis/Normalization/251010_asinhnormalised_concatenated_scaled_data_001threshold.csv")
+
+# celldata <- read_csv("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/251002_normalised_concatenated_scaled_data_001threshold.csv")
+
+
+
+```
+
+```{r}
+# Reorganize data file
+# Remove domain columns 
+cd_wodomain <- celldata %>%
+  select(-c("MI_EPithelialImage2", "MI_EPithelialImage3",
+             "MI_EPithelialImage","MI_SmoothmuscleImage2", "MI_SmoothmuscleImage3",
+             "MI_SmoothmuscleImage"))
+
+# Remove Xenon, Argon and DNA columns as well for UMAP(only type/statemarkers)
+cd_markers <- cd_wodomain %>%
+  select(-c("MI_Argon80", "MI_Xenon131", "MI_Xenon132", "MI_DNA1","MI_DNA2"))
+
+cd_long <- celldata %>%
+  pivot_longer(cols = starts_with("MI_"),
+               names_to = "Marker",
+               values_to = "Value")
+
+cd_markers_long <- cd_markers %>%
+  pivot_longer(cols = starts_with("MI_"), #still has coordinates and area columns
+               names_to = "Marker",
+               values_to = "Value")
+
+cd_wodomain_long <- cd_wodomain %>%
+  pivot_longer(cols = starts_with("MI_"), #still has coordinates and area columns
+               names_to = "Marker",
+               values_to = "Value")
+```
+
+```{r}
+# Check histograms per marker per region after normalisation, saved as pdf
+library(ggplot2)
+
+pdf("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Medis/Normalization/afterasinhscaled_histograms.pdf", width =14, height= 10)
+for (m in unique(cd_long$Marker)) {
+  p <- cd_long %>%
+    filter(Marker == m) %>%
+    ggplot(aes(x=Value))+
+      geom_histogram(bins=30) +
+      facet_wrap(~ ROI_ID, scales = "free", ncol = 6)+
+      labs(title=m, x= "Intensity", y= "Count") +
+      theme_minimal()+
+      theme(axis.text.x= element_text(angle=30, hjust=1))
+  print(p)
+}
+dev.off()
+```
+
+```{r}
+# Rearrange data for Heatmap with median values of markers per region
+
+cd_heatmap <- cd_markers_long %>%
+  group_by(ROI_ID, Marker) %>%
+  summarise(medians = median(Value, na.rm=TRUE), .groups = "drop")
+
+#Convert to wide format then a matrix format
+cd_heatmap_wide <- cd_heatmap %>%
+  pivot_wider(
+    names_from = Marker,
+    values_from = medians
+  )
+
+cd_heatmap_wide <-as.data.frame(cd_heatmap_wide)
+rownames(cd_heatmap_wide) <- cd_heatmap_wide$ROI_ID #so it knows ROI_IDs as rows
+cd_heatmap_wide$ROI_ID <- NULL
+cd_heatmap_matrix <- as.matrix(cd_heatmap_wide)
+
+# This is basic heatmap, you cant color specific rows/columns or cluster
+# heatmap(cd_heatmap_matrix, Rowv = NA, Colv = NA,
+#         xlab = "Markers",
+#         ylab = "ROI_ID",
+#         labRow = rownames(cd_heatmap_matrix),
+#         main = "Marker & Regions - after normalization",
+#         scale = c("none"), #"row" or "column" if necessary
+#         margin = c(12,12))
+
+```
+
+```{r}
+#Use pheatmap better visualization
+library(pheatmap)
+
+#color BALT regions & exposure groups
+balt_rows <- c("A3_ROI1", "A10_ROI4", "A12_ROI6", "A12_ROI7", "A12_ROI10", "A12_ROI11", "A13_ROI2")
+exp_rows <- c("A8_ROI1", "A8_ROI2", "A8_ROI3", "A9_ROI8", "A9_ROI9", "A9_ROI10", "A9_ROI11", "A10_ROI6", "A10_ROI7", "A11_ROI13", "A11_ROI14", "A11_ROI15", "A12_ROI8", "A12_ROI9", "A13_ROI1", "A13_ROI3", "A14_ROI4", "A14_ROI5", "A10_ROI4", "A12_ROI6", "A12_ROI7", "A12_ROI10", "A12_ROI11", "A13_ROI2")
+
+row_annotation <- data.frame(
+  balt = ifelse(rownames(cd_heatmap_matrix) %in% balt_rows, "balt", "normal"),
+  exp = ifelse(rownames(cd_heatmap_matrix) %in% exp_rows, "exposed", "control"))
+rownames(row_annotation) <- rownames(cd_heatmap_matrix)
+
+row_colors <- list(
+  balt = c(normal = "white", balt = "red"),
+  exp = c(control = "white", exposed = "brown")
+)
+
+heatmap_colors <- colorRampPalette(c("lightyellow", "orange", "darkred"))(100)
+
+
+png("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Medis/Normalization/heatmap_Marker_ROI.png", width=2000, height = 1600, res= 150)  
+pheatmap(cd_heatmap_matrix,
+         cluster_rows = TRUE,
+         cluster_cols = FALSE,
+         scale = "none",
+         clustering_distance_rows = "euclidean",
+         clustering_method = "complete",
+         annotation_row = row_annotation,
+         annotation_colors =row_colors,
+         color=heatmap_colors,
+         main = "Median Marker & ROIs",
+         fontsize_row = 8,
+         fontsize_col = 10,
+         legend = TRUE)
+dev.off()
+```
+
+```{r}
+#Marker vs marker 
+marker_data <- cd_markers %>%
+  select(starts_with("MI_"))
+#correlation matrix markervs marker
+marker_correl <- cor(marker_data)
+
+png("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/marker_correlation.png", width=2000, height = 1600, res= 150)  
+pheatmap(marker_correl, legend=TRUE,fontsize_row=8, fontsize_col=8)
+dev.off()
+```
+
+```{r}
+library(ggplot2)
+highlight_marker <- "MI_PDL1"
+#Only markers without xenon argon 
+p<-ggplot(cd_markers_long,
+  aes(x=Value, color= Marker))+
+  geom_density()+ 
+  theme_minimal()+
+  facet_wrap(~ ROI_ID)+ #scales='free')+
+  scale_color_manual(values=setNames(
+    ifelse(unique(cd_markers_long$Marker) == highlight_marker,
+           "black", rainbow(length(unique(cd_markers_long$Marker))-1)),
+    unique(cd_markers_long$Marker)))+
+  coord_cartesian(xlim= c(0,0.75), ylim= c(0,20))
+p
+#ggsave("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/marker_density_byregion.png", p, bg="white", dpi=300, width=20, height=18)
+```
+
+```{r}
+p<-ggplot(cd_markers_long, aes(x= Marker, y= Value))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))
+p
+ggsave("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/boxplot_markersafternorm.png",p, dpi=300)
+
+```

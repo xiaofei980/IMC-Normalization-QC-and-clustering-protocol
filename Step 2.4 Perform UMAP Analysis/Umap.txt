@@ -1,0 +1,282 @@
+---
+title: "250108 tSNE and annotation relative"
+author: "Xiaofei YU"
+date: "2025-01-08"
+output: 
+html_document:
+    theme:
+      spacelab
+    toc: true
+    toc_depth: 3
+    toc_float:
+      collapsed: false
+      smooth_scroll: false
+    number_sections: false
+    highlight: textmate 
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(gplots)
+library(ggplot2)
+library(dplyr)
+library(RColorBrewer)
+library(stringr)
+library(gridExtra)
+library(RColorBrewer)
+library(ggridges)
+library(ggpubr)
+library(scales)
+library(clustree)
+library(cowplot)
+library(umap)
+library(rlang)
+```
+
+#load data
+```{r global-variables, include=TRUE, results=FALSE}
+# Path for loading data and saving results 
+# Project folder path:
+BASE = "/mnt/Data1/groupfebe/runs/Xiaofei/CCR2_LUNG"
+
+# Name of input and output directories:
+INPUT_PATH = file.path(BASE, "Data/Annotation_input")
+OUTPUT_PATH = file.path(BASE, "Results/Annotation_output/")
+
+
+
+create.resultsdir <- function(path, name) {
+  dir_path <- file.path(path, name)
+  if (!dir.exists(dir_path)) {
+    dir.create(dir_path, recursive = TRUE)
+    message("Directory created: ", dir_path)
+  } else {
+    message("Directory already exists: ", dir_path)
+  }
+  return(dir_path)
+}
+
+
+###define UMAP 
+```{r}
+# Generate new UMAP ------------------------------------------------------------
+# Description : Generate a new UMAP with the selected clusters and markers
+# ---Parameters---
+# celldata  --> [dataframe] a dataframe with mean intensity data by marker
+# clusters  --> [vector] a vector with levels of the factor 'anncluster' that should be included
+# markers   --> [vector] a vector with column names of celldata with marker
+#               expression data that should be used to generate the UMAP
+# nsample   --> [numeric] the number of cells that should be subsampled from celldata
+# << Output >>  [dataframe] the selected subset of celldata with UMAP coordinates
+generate.UMAP = function(celldata, clusters, markers, nsample, filename) {
+  data = celldata[celldata$anncluster %in% clusters,]
+  data = data[sample(x = nrow(data), size = nsample),]
+  umapResults = umap(data[,markers], verbose = T, n_neighbors = 10)
+  data$umap1 = umapResults$layout[,1]
+  data$umap2 = umapResults$layout[,2]
+  write.csv(x = data, file = file.path(OUTPUT_PATH, filename), row.names = T)
+  return(data)
+}
+
+# Plot UMAP -------------------------------------------------------------------
+# Description : Plot cells on a plane according to their UMAP coordinates,
+#               coloured according to levels of factor 
+# ---Parameters---
+# UMAPdf    --> [dataframe] a dataframe with UMAP data.
+# factor    --> [string] name of a column of 'UMAPdf' that acts as a factor
+# celltype  --> [string] a string that represents the type of cells in the UMAP
+# lgndttl   --> [string] the title of plot legend
+# << Output >>  [image] the generated UMAP
+plot.UMAP = function(UMAPdf, factor, celltype, lgndttl) {
+  factor = sym(factor)
+  
+  p = ggplot(UMAPdf, aes(x=umap1, y=umap2, colour = !!factor)) + 
+    geom_point(size = 0.3) +
+    guides(colour = guide_legend(override.aes = list(size=5), title = lgndttl)) +
+    scale_color_manual(values = cluster_cols) + ggtitle(celltype) + 
+    theme_classic() + labs(x = "UMAP 1", y = "UMAP 2") +
+    theme(plot.background = element_blank(),
+          axis.title = element_text(size = 15),
+          legend.text = element_text(size = 15),
+          legend.title = element_text(size = 17, face = "bold"),
+          plot.title = element_text(hjust = 0.5, size = 22, face = "bold"),
+          panel.grid = element_blank(),
+          axis.text = element_blank(),
+          axis.ticks = element_blank())
+  
+  celltype = str_replace_all(celltype, " ", "_")
+  lgndttl = str_replace_all(lgndttl, " ", "_")
+  filename = paste0("UMAP_", celltype, "_", lgndttl, ".jpeg")
+  
+  directory = create.resultsdir(path = OUTPUT_PATH,
+                                name = paste0(celltype, "_UMAP"))
+  
+  ggsave(filename = filename, path = directory,
+         bg = "white", width = 2100, height = 1700, units = "px")
+  
+  print(p)
+}
+
+# Plot UMAP -------------------------------------------------------------------
+# Description : Plot cells on a plane according to their UMAP coordinates,
+#               coloured according to their expression of 'marker'  
+# ---Parameters---
+# UMAPdf    --> [dataframe] a dataframe with UMAP data.
+# marker    --> [string] name of a column of 'UMAPdf' with expression data of a marker
+# celltype  --> [string] a string that represents the type of cells in the UMAP
+# << Output >>  [image] the generated UMAP
+plot.UMAPmarker = function(UMAPdf, marker, celltype) {
+  colour = sym(marker)
+  title = paste(celltype, str_remove(marker, "MI_"), "expression")
+  p = ggplot(UMAPdf, aes(x=umap1, y=umap2, colour = !!colour)) + 
+    geom_point(size = 0.3) + ggtitle(title) + 
+    theme_classic() + labs(x = "UMAP 1", y = "UMAP 2") +
+    theme(plot.background = element_blank(),
+          axis.title = element_text(size = 15),
+          legend.text = element_text(size = 15),
+          legend.title = element_blank(),
+          plot.title = element_text(hjust = 0.5, size = 22, face = "bold"),
+          panel.grid = element_blank(),
+          axis.text = element_blank(),
+          axis.ticks = element_blank()) +
+    scale_color_distiller(palette = "Spectral", limits = c(0,3))
+  
+  celltype = str_replace_all(celltype, " ", "_")
+  filename = paste0("UMAP_", celltype, "_", str_remove(marker, "MI_"), ".jpeg")
+  
+  directory = create.resultsdir(path = OUTPUT_PATH,
+                                name = paste0(celltype, "_UMAP"))
+  
+  ggsave(filename = filename, path = directory,
+         bg = "white", width = 2100, height = 1700, units = "px")
+  
+  print(p)
+}
+
+cluster_cols = c( "#FFF4A4FF",  "#ABDDA4FF", "#618F75FF",  "#336666",
+               "#4E79A7FF", "#A0CBE8FF","#938ABBFF",  "#B07AA1FF",
+               "#FF9D9AFF", "#CC6666",  "#704850FF",  "#8C8C8C", "#FFD700",   "#00FF7F",   "#8B4513",  "#FF6347",  "#40E0D0",   "#7FFF00",  
+  "#DC143C", "#8B0000","#F0E442", "#0072B2", "#D55E00", "#CC79A7", 'red','pink','purple','blue',"#8FBC8B", "#6A5ACD", "#4682B4", "#FF4500", "#2E8B57",
+"#483D8B", "#FF1493", "#FF8C00", "#98FB98", "#556B2F",
+"#CD5C5C", "#00008B", "#FFDAB9", "#BA55D3", "#87CEEB",
+"#B0E0E6", "#5F9EA0")
+
+
+```
+
+##generate umap 
+```{r new UMAPs}
+
+get.clusters = function(patterns) {
+  clusters = sapply(X = patterns, FUN = grep, x = unique(celldata$anncluster), value = T)
+  clusters = unlist(clusters, use.names = F)
+  return(clusters)
+} 
+
+#Using Example: 
+set.seed(111)  
+  # Macrophages & Dendritic cells
+  MacDendCellClusters = get.clusters(patterns = c("Macrophage", "Dendritic","DC"))
+  MacDendCellColumns = c("MI_MHCcII", "MI_F480", "MI_CD103", "MI_PDL1", "MI_CD86",
+                         "MI_CD68", "MI_CD206",  "MI_CD11c", "MI_CD11b", "MI_CD44") #, "MI_LY6G",  "MI_CD44")
+  MacDendCD = generate.UMAP(celldata = celldata, clusters = MacDendCellClusters,
+                            markers = MacDendCellColumns, nsample = 20000,
+                            filename = "241212MacDendCD.csv")
+  
+ 
+
+###plot umap function 
+
+```{r}
+# Define the function to plot UMAP
+plot_umap <- function(data, color_var, plot_title, legend_title, file_name, subfolder) {
+
+# Create the ggplot
+p <- ggplot(data, aes(x=umap1, y=umap2, colour = as.factor(data[[color_var]]))) + 
+  geom_point(size = 0.3) + 
+  ggtitle(plot_title) + 
+  guides(colour = guide_legend(override.aes = list(size = 5), title = legend_title)) +
+  theme_classic() + 
+  labs(x = "UMAP 1", y = "UMAP 2") +
+  theme(plot.background = element_blank(),
+        axis.title = element_text(size = 12),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 10, face = "bold"),
+        plot.title = element_text(hjust = 0.5, size = 20, face = "bold"),
+        panel.grid = element_blank(),
+        axis.ticks = element_blank()) +
+  scale_color_manual(values = cluster_cols)
+# Save the plot
+ggsave(filename = file_name,
+       path = file.path(OUTPUT_PATH,subfolder),
+       bg = "white",
+       width = 2100, height = 1700, units = "px")
+return(p)
+}
+
+# Myloid cell
+MacDendCD_filter<-MacDendCD
+#MacDendCD_filter= MacDendCD_filter[MacDendCD_filter$umap1<10,]
+#MacDendCD_filter= MacDendCD_filter[MacDendCD_filter$umap2<15,]
+ggplot(MacDendCD_filter,aes(x=umap1,y=umap2,colour="ExpGroup"))
+plot_umap(MacDendCD_filter,color_var = "anncluster",plot_title="U-MAP MacDend cells",legend_title = "Clusters",file_name="UMAP_MacDendCD_cluster.jpeg",subfolder = "UMAP/MacDendCD_markers")
+plot_umap(MacDendCD_filter,color_var = "annotation",plot_title="U-MAP MacDend cells",legend_title = "Annotation",file_name="UMAP_MacDendCD_annotation.jpeg",subfolder = "UMAP/MacDendCD_markers")
+plot_umap(MacDendCD_filter,color_var = "ExpGroup",plot_title="U-MAP MacDend cells",legend_title = "Group",file_name="UMAP_MacDendCD_group.jpeg",subfolder = "UMAP/MacDendCD_markers")
+#  plot marker expression on Umap
+```{r new UMAPs}
+
+##MacDend markers
+for (i in MacDendMonoCellColumns){
+  marker = str_remove(i, "MI_")
+  p = ggplot(MacDendMonoCD_filter,
+             aes(x=umap1, y=umap2, colour = get(i))) + 
+    geom_point(size = 0.3) + ggtitle(paste0("MacDend cell ", marker, " expression")) + 
+    theme_classic() + labs(x = "UMAP 1", y = "UMAP 2") +
+    theme(plot.background = element_blank(),
+          axis.title = element_text(size = 15),
+          legend.text = element_text(size = 15),
+          legend.title = element_blank(),
+          plot.title = element_text(hjust = 0.5, size = 25, face = "bold"),
+          panel.grid = element_blank(),
+          #axis.text = element_blank(),
+          axis.ticks = element_blank()) +
+    scale_color_distiller(palette = "Spectral", limits = c(0,2))
+  ggsave(filename = paste0("UMAP_MacDendMono_cell_", marker, "_expression.jpeg"),
+         path = file.path(OUTPUT_PATH, "UMAP/MacDendMonoCD_markers"), bg = "white",
+         width = 2100, height = 1700, units = "px")
+  print(p)
+}
+
+```
+
+```{r}
+#umap checking threshold
+TUMCD$color <- ifelse(TUMCD$MI_EPCAM > 0.1, "black", "other")
+TUMCD$color <- ifelse(TUMCD$MI_PancK > 0.2, "black", "other")
+ggplot(TUMCD,
+       aes(x = umap1, y = umap2, colour = color)) +
+  geom_point(size = 0.3) + 
+  ggtitle("U-MAP TUMCD cells") + 
+  guides(colour = guide_legend(override.aes = list(size = 5), title = "Cluster")) +
+  theme_classic() + 
+  labs(x = "UMAP 1", y = "UMAP 2") +
+  theme(plot.background = element_blank(),
+        axis.title = element_text(size = 15),
+        legend.text = element_text(size = 15),
+        legend.title = element_text(size = 17, face = "bold"),
+        plot.title = element_text(hjust = 0.5, size = 25, face = "bold"),
+        panel.grid = element_blank(),
+        axis.ticks = element_blank()) +
+  scale_color_manual(values = c("black" = "black", "other" = "grey"))
+
+```
+
+
+
+# SAVE the celldata  .. 
+```{r}
+date<- format(Sys.Date(), "%y%m%d")
+output_file = paste0(INPUT_PATH,"/", date, "_celldata.csv")
+output_file
+write.csv(celldata, file = output_file, row.names = F) 
+write.csv(celldata,OUTPUT_PATH)
+

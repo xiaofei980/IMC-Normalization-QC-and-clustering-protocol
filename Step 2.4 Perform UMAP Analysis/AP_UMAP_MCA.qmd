@@ -1,0 +1,193 @@
+---
+title: "AP_UMAP"
+author: "MCA"
+format: html
+editor: visual
+---
+
+```{r}
+library(stringr)
+library(dplyr)
+library(umap)
+library(ggplot2)
+library(here)
+```
+
+```{r}
+# A concise version of Xiaofei's code
+# UMAPs here are generated for normalization checks
+
+celldata = read.csv("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/251002_normalised_concatenated_scaled_data_001threshold.csv",
+                    stringsAsFactors = F)
+
+output_path = "/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/QC/UMAP"
+```
+
+## Run UMAP
+
+```{r}
+# Function: run UMAP on selected markers
+
+generate.UMAP = function(celldata, markers, nsample, filename) {
+  data = celldata
+  # subsample if needed
+  if (!is.null(nsample) && nsample < nrow(data)) {
+    data = data[sample(x = nrow(data), size = nsample), ]
+  }
+  # run UMAP, adjust n_neighbors if needed
+  umapResults = umap(data[, markers], verbose = TRUE, n_neighbors = 10)
+  data$umap1 = umapResults$layout[,1]
+  data$umap2 = umapResults$layout[,2]
+  
+  # save results
+  write.csv(x = data, file = file.path(output_path, filename), row.names = FALSE)
+  return(data)
+}
+
+# Define the makrers you want to use for the UMAP
+# You can also subset the markers to lineage markers, state markers, T cell markers depending on what you want to visualize
+marker_names = grep("MI_", names(celldata), value = TRUE)
+exclCOLs = c("MI_Argon80", "MI_Xenon131", "MI_Xenon132", "MI_DNA1",
+             "MI_DNA2", "MI_EPithelialImage2", "MI_EPithelialImage3",
+             "MI_EPithelialImage","MI_SmoothmuscleImage2", "MI_SmoothmuscleImage3", "MI_SmoothmuscleImage")
+marker_names = marker_names[!marker_names %in% exclCOLs]
+
+set.seed(42)
+UMAP_BE = generate.UMAP(
+  celldata   = celldata,
+  markers    = marker_names,  # <- the markers you want to use
+  nsample    =  10000,           # downsample for speed
+  filename   = "250205_QC_UMAP.csv"
+)
+```
+
+## Plot UMAPs
+
+```{r}
+# For plotting, read the csv output of the UMAP from the code above 
+UMAP_BE =read.csv("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization/QC/UMAP/250205_QC_UMAP.csv", stringsAsFactors = F)
+
+#In case you want to analyze a specific mouse or region
+#UMAP_BE_BALT<-subset(UMAP_BE,MouseID=="A12")
+
+#Color by exposure groups
+p1<-ggplot(UMAP_BE, aes(x = umap1, y = umap2, color = ExpGroup)) + 
+  geom_point(size = 0.3, alpha = 0.5, stroke=0) + 
+  guides(colour = guide_legend(override.aes = list(size=5))) +
+  theme_minimal() +
+  theme(
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )+
+  labs(title = "UMAP colored by ExposureGroup
+       ")
+ggsave(file.path(output_path, "UMAP_Expgroup.png"), plot = p1, width = 6, height = 5, dpi=300)
+p1
+```
+
+```{r}
+# Color by MouseID
+p1<-ggplot(UMAP_BE, aes(x = umap1, y = umap2, color = MouseID)) + 
+  geom_point(size = 0.3, alpha = 0.5, stroke=0) + 
+  guides(colour = guide_legend(override.aes = list(size=5))) +
+  theme_minimal() +
+  theme(
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )+
+  labs(title = "UMAP colored by ExposureGroup
+       ")
+ggsave(file.path(output_path, "UMAP_Mouse.png"), plot = p1, width = 6, height = 5, dpi=300)
+p1
+```
+
+```{r}
+#Color by ROIs
+roi_list <- unique(UMAP_BE$ROI_ID)
+for (roi in roi_list) {
+  p <- ggplot(UMAP_BE, aes(x = umap1, y = umap2)) + 
+    geom_point(color = "gray80", size = 0.5, alpha = 0.7) +   # 
+    geom_point(data = subset(UMAP_BE, ROI_ID == roi), 
+               aes(x = umap1, y = umap2), color = "red", size = 1) +  # 
+    theme_minimal() +
+    theme(
+      panel.background = element_rect(fill = "white", color = NA),
+      plot.background = element_rect(fill = "white", color = NA)
+    ) +
+    labs(title = paste("Highlight ROI:", roi))
+
+  ggsave(filename = paste0(output_path, "UMAP_Highlight_", roi, ".png"),
+         plot = p, width = 6, height = 5, dpi = 300)
+}
+
+
+```
+
+```{r}
+#Color by markers
+for (i in marker_names){
+  marker = str_remove(i, "MI_")
+  p = ggplot(UMAP_BE,
+             aes(x=umap1, y=umap2, colour = get(i))) + 
+    geom_point(size = 0.3) + ggtitle(paste0("UMAP_BE ", marker, " expression")) + 
+    theme_classic() + labs(x = "UMAP 1", y = "UMAP 2") +
+    theme(plot.background = element_blank(),
+          axis.title = element_text(size = 15),
+          legend.text = element_text(size = 15),
+          legend.title = element_blank(),
+          plot.title = element_text(hjust = 0.5, size = 25, face = "bold"),
+          panel.grid = element_blank(),
+          #axis.text = element_blank(),
+          axis.ticks = element_blank()) +
+    scale_color_distiller(palette = "Spectral", limits = c(0,2))
+  ggsave(filename = paste0("UMAP_BE_UMAP_BE_", marker, "_expression.png"),
+         path = file.path(output_path, "UMAP_Tmarker_marker/"), bg = "white",
+         width = 2100, height = 1700, units = "px")
+  print(p)
+}
+```
+
+### visualize outlier cells in the umap
+
+If you subsampled , you might not be able to see all the outlier cells!
+
+```{r}
+#Values higher than 10 after normalization defined as outliers from the post_normalization_inspection code
+
+outlier_cells_umap <- c("Cell2181" , "Cell24754" ,"Cell25346" ,"Cell25358", "Cell26799" ,"Cell39362", "Cell41556" ,"Cell42987", "Cell46559" ,"Cell48443", "Cell53330" ,"Cell58798", "Cell70402" ,"Cell84238")
+
+UMAP_BE$highlight <- ifelse(
+  UMAP_BE$cell_ID %in% outlier_cells_umap,
+  "Outlier",
+  "Other"
+)
+
+outlier_table_umap <-UMAP_BE%>%
+  filter(cell_ID  %in% outlier_cells_umap) %>%
+  select(cell_ID, starts_with("MI_"))
+
+
+write.csv(outlier_table_umap, file=file.path(output_path, "250205_outliercells.csv"), row.names = FALSE)
+
+
+umap_outlier <- ggplot() +
+  geom_point(
+    data=subset(UMAP_BE, highlight == "Other"),
+    aes(x= umap1, y=umap2),
+    color = "grey", size=0.5, alpha=0.3
+  )+
+  geom_point(
+    data=subset(UMAP_BE, highlight == "Outlier"),
+    aes(x= umap1, y=umap2),
+    color = "red", size=0.7, alpha=0.9
+  )+
+  guides(color = guide_legend(override.aes = list(size =5))) +
+  theme_minimal() +
+  theme(
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  ) +
+  coord_cartesian(xlim= c(-10, 10), ylim= c(-10, 10))
+#ggsave("/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/NormalizationD/UMAP_250218_zoom.png", plot = umap_outlier, width = 6, height = 5)
+umap_outlier
+```

@@ -1,0 +1,432 @@
+---
+title: "AP_asinh_MCA"
+format: html
+editor: visual
+---
+
+```{r}
+library("dplyr")
+library("readr")
+library("stringr")
+library(tidyr)
+library(ggplot2)
+
+
+```
+
+This code is for applying arcsine transformation after xenon correction.
+
+```{r}
+# imagedata code added here
+# the output of this code will be used during normalization below
+library(exiftoolr)
+library(stringr)
+# check the path .in the right docker 
+# Script used to extract filename, height and width of images
+base = "/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/Normalization"
+image_path = file.path(base,"full_stack.ome/")
+#image_path="/mnt/Data1/imcyto/runs/Xiaofei/APLung/Projectfile/Normalization/full_stack.ome/"
+output_path = file.path(base, "imagemetadata.csv")
+
+
+
+image_metadata = exif_read(path = file.path(image_path, list.files(image_path)))
+image_metadata = image_metadata[,c("FileName", "ImageWidth", "ImageHeight")]
+colnames(image_metadata) = c("filename", "width", "height")
+image_metadata$filename = str_remove(string = image_metadata$filename,
+                                     pattern = "_full_stack.ome.tiff")
+View(image_metadata)
+write.csv(image_metadata, file = output_path, row.names = F)
+```
+
+```{r}
+# Obtain a list of paths to the datafiles
+BASE ="/mnt/Data1/groupfebe/runs/Xiaofei/APLung/Projectfile/"
+experiment_path = file.path(BASE, "Normalization/AllCellsMask/")
+output_path = file.path(BASE, "Normalization/QC")
+csvfileNames = file.path(experiment_path, list.files(experiment_path))
+
+# Save datafiles automatically?
+saveCSV = T
+
+# List of markers to be used for plotting
+all_markers = c("Argon80", "Xenon131", "Xenon132", "B220","CD103","CD11b","CD11c","CD206","P21","CD3e","STING","CD45","CD4","CD68","CXCL9","CD86","CD8a","CollagenI","EPCAM","F480","Foxp3","Ki67","LAG3","LY6G","MHCII","NK1_1","PD1","PDL1","PECAM","SOX2","SiglecF","TCRgdt","Thy1_2","Vimentin","aSMA","Casp3","pS6","Sirpa","SPC","DNA1","DNA2")
+
+# without technical markers Argon, Xenon, DNA
+markers <- c("B220","CD103","CD11b","CD11c","CD206","P21","CD3e","STING","CD45","CD4","CD68","CXCL9","CD86","CD8a","CollagenI","EPCAM","F480","Foxp3","Ki67","LAG3","LY6G","MHCII","NK1_1","PD1","PDL1","PECAM","SOX2","SiglecF","TCRgdt","Thy1_2","Vimentin","aSMA","Casp3","pS6","Sirpa","SPC")
+
+# Threshold for scaling
+THRESHOLD = 0.001
+
+
+# Obtain the current date to timestamp the generated files
+current_date = substr(gsub("-", "", Sys.Date()), 3, 8)
+```
+
+### Xenon normalization 
+
+```{r}
+# Xiafei's code for xenon normalization
+
+#### CALCULATION OF NORMFACTOR WITH NORM CHANNEL AND PERCENTILE ####
+# This function calculates the normalisation factor of a normalisation channel
+# based on a percentile. The normalisation factor is such that after
+# normalization, the value at the given percentile is 1.
+# Input:  csvt    ->  dataframe with channels to be normalised
+#         normCH  ->  name of the normalisation channel
+#         probs   ->  numeric between 0 and 1 that indicates the percentile
+# Output: normalisation factor (numeric)
+extract.normfactor <- function(csvt, normCh, probs){
+  factor1 <- as.numeric(1/quantile(csvt[[normCh]], probs=probs))
+  
+  if (is.na(factor1)) {
+    print("factor1 set to 1 because the percentile was found to be zero.
+          Try increasing the threshold (thres) or the percentile (perctl).")
+    factor1 = 1
+  }
+  return(factor1)
+}
+
+#### NORMALISATION OF MARKER EXPRESSION WITHIN ONE IMAGE STACK ####
+# Normalise the marker expression within one image stack based on a channel
+# by multiplying with the normalisation factor of that channel
+# Input:  csvt    ->  dataframe with channels to be normalised
+#         normCh  ->  name of the normalisation channel
+#         probs   ->  numeric between 0 and 1 that indicates the percentile
+# Output: dataframe with normalised data
+
+normalise.csv = function(csvt, normCh, probs){
+  factor1 = extract.normfactor(csvt, normCh, probs)
+  print(paste("normalisation factor based on", normCh, "is factor: ", factor1))
+  for (Ch in c(1:ncol(csvt))){
+    csvt[,Ch] = csvt[,Ch]*factor1
+  }
+  return(csvt)
+}
+```
+
+```{r}
+# imagemetadata.csv is the output of the first codechunk
+imagedata =read.csv(file.path(BASE, "Normalization/imagemetadata.csv"),
+   stringsAsFactors = F)
+
+for(i in 1:length(csvfileNames))
+  {
+  # Read csv file
+  celldatatemp = read.csv(csvfileNames[i], check.names = FALSE)
+  filename = csvfileNames[i] %>%
+    str_remove(pattern = experiment_path) %>%
+    str_remove(pattern = "/") %>%
+    str_remove(pattern = "_AllCellsMask.csv")
+
+  print(filename)
+
+  # Shorten columns names
+  colnames(celldatatemp) = str_remove(colnames(celldatatemp), "_c1") %>%
+    gsub(pattern = "Intensity_MeanIntensity", replacement = "MI")
+  
+  # Add filename column 
+  celldatatemp$filename = filename
+
+  # Assign experiment group column based on keywords in the filename
+   # Due to I dont have group columm based in filename, so we will E23_ as a match .E23_-->control and E23A-->AP
+  
+  exp_groups = c("E23_",  "E23A")
+  FUN = function (x) grepl(pattern = x, x = csvfileNames[i], ignore.case = T)
+  group = sapply(exp_groups, FUN)
+  celldatatemp$ExpGroup = names(group)[group]
+  
+  # Set apart the columns that do not need to be normalised:
+  excl_cols = c("ObjectNumber$", "Location_Center_X", "Location_Center_Y",
+               "EPithelialImage", "EPithelialImage2", "EPithelialImage3", 
+               "SmoothmuscleImage", "SmoothmuscleImage2", "SmoothmuscleImage3",
+                "Number_Object_Number", "AreaShape_Area",
+                "AreaShape_MajorAxisLength", "AreaShape_Perimeter",
+                "ImageNumber", "filename","ExpGroup", "MouseID", "ROI_ID", "cell_ID")
+  
+  # Remove subset_data columns from celldatatemp
+  grep.columns = function (x) grep(pattern = x, x = names(celldatatemp), value = TRUE) #also includes expanded domains 
+  subset_data = unlist(sapply(excl_cols, grep.columns))
+  
+  celldata_subset = celldatatemp[,subset_data]
+  celldatatemp = celldatatemp[,!names(celldatatemp) %in% subset_data]
+  #Normalize
+  celldatatemp = normalise.csv(celldatatemp, "MI_Xenon132", c(0.5))
+  
+  # Add in subset data
+  celldatatemp = cbind(celldatatemp, celldata_subset)
+
+
+
+  ## CONCATENATE THE DATA FILES ##
+  if(i == 1) {
+    celldata = celldatatemp
+    print("DONE")
+  }  
+  else {
+    # Combine multiple data files into one variable using rbind function
+    tryCatch(
+      {
+        celldata <- rbind(celldata,celldatatemp)
+      },
+      error = function(error_message){
+        message("There was an error concatenating the datasets together due to:")
+        message(error_message)
+      }
+    )
+    print("DONE")
+  }
+}
+
+
+print("Normalisation finished.")
+print(Sys.time())
+```
+
+```{r}
+# Organize 
+celldata <- celldata %>%
+  mutate(
+    # Extract the sample number after "A" (e.g., A6, A12)
+    MouseID = str_extract(filename, "A\\d+"),
+    
+    # Extract ROI number after "ROI_" or "ROI" (drop leading zeros)
+    roi_num = str_extract(filename, "ROI_?0*\\d+") %>%
+              str_replace("ROI_?", "") %>%   # remove "ROI" or "ROI_"
+              as.integer(),                  # convert to integer
+
+    # Combine into desired format
+    ROI_ID = paste0(MouseID, "_ROI", roi_num)
+  ) %>%
+  select(-roi_num)
+
+celldata$cell_ID<-paste("Cell",1:nrow(celldata),sep="")
+
+celldata$ExpGroup[celldata$ExpGroup == "E23_"] <- "Control"
+celldata$ExpGroup[celldata$ExpGroup == "E23A"] <- "Exposure"
+
+```
+
+```{r}
+#celldata is the data after xenon normalization and before scaling or transofrmation at this point
+
+# Define technical markers and domains
+domains <- celldata %>%
+  select(c(starts_with("MI_EPi"), starts_with("MI_Smoo"), "cell_ID"))
+
+tech_markers <- c("MI_Argon80", "MI_Xenon131", "MI_Xenon132", "MI_DNA1", "MI_DNA2")
+
+#Remove domains we won't be using them here
+celldata_long <- celldata %>%
+  select(-c(starts_with("MI_EPi"), starts_with("MI_Smoo"))) %>%
+  pivot_longer(cols= starts_with("MI_"),
+               names_to = "Marker",
+               values_to = "Value")
+  
+```
+
+### Boxplots and summary tables after xenon correction 
+
+```{r}
+# Boxplot and tables for distribution and outlier values for each marker over all regions
+celldata_long %>%
+  # Remove technical markers for better visualization
+    filter(!Marker %in% (tech_markers)) %>%
+  ggplot(aes(x= Marker, y= Value))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))
+
+ggsave(file.path(output_path, "boxplot_xenoncorrected.png"), last_plot(), dpi=300)
+
+
+xenoncorr_table <- celldata_long %>%
+  filter(!Marker %in% tech_markers) %>% 
+  group_by(Marker) %>%
+  summarise(Median = format(median(Value), scientific=FALSE, digits=2), 
+            Maximum = format(max(Value), scientific=FALSE, digits=2), 
+            Sd = format(sd(Value), scientific=FALSE, digits=2),
+            Outlier1 = sum(Value>1)) %>%
+  ungroup()
+xenoncorr_table  
+```
+
+```{r}
+# PDF of histograms per marker per ROI
+pdf(file.path(output_path, "histogram_xenoncorrected.pdf"), width =14, height= 10)
+for (m in unique(celldata_long$Marker)) {
+  p <- celldata_long %>%
+    filter(Marker == m) %>%
+    ggplot(aes(x=Value))+
+      geom_histogram(bins=30) +
+      facet_wrap(~ ROI_ID, scales = "free", ncol = 6)+
+      labs(title=m, x= "Intensity", y= "Count") +
+      theme_minimal()+
+      theme(axis.text.x= element_text(angle=30, hjust=1))
+  print(p)
+}
+dev.off()
+```
+
+## Asinh (inverse hyperbolic sine) transformation
+
+This type of variance stabilizing transformation is an alternative option to 99th percentile scaling. In this case it is done after Xenon correction. The optimal cofactor selection is very important! You can do trial and error or there are tools to find that but that was not done here.
+
+(Bodenmiller's IMC Data Analaysis described this transformaiton. and before they perform it they multiply all values by 65535 because as they explain it : "`CellProfiler` writes out the mean pixel intensities after scaling them bit a scaling factor which is bit encoding-specific. The images to which the IMC Segmentation Pipeline was applied were saved with 16-bit encoding.
+This means for the example data, the mean pixel intensities need to
+be scaled by a factor of `2 ^ 16 - 1 = 65535`." I am not sure if this was applicable to our data but the values suggested so. They used a cofactor of 1 for IMC data but they don't talk about the optimization of the cofactor.
+
+They suggest further processing following asinh to see which method provides a better normalization. As they suggest, following xenon correction and asinh transormation, I also calculated the z-scores (which is obtained by subtracting the mean and dividing by the standard deviation), 99th scaling. I analyzed three outputs (asinh, asinh+zscore, asinh+99th scalinh) afterwards.
+
+```{r}
+# cofactor of 1
+asinh1<- celldata_long %>%
+  mutate(Value= Value * 65535) %>%
+  # denominator is the cofactor
+  mutate(Asinh1 = asinh((Value) / 1)) %>%
+  group_by(Marker) %>% 
+  # and standardize zscore
+  mutate(zscore = (Asinh1 - mean(Asinh1)) / sd(Asinh1)) %>%
+  ungroup()
+
+#Plot asinh values
+ggplot(asinh1, aes(x= Marker, y= Asinh1))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))
+
+ggsave(file.path(output_path, "boxplot_asinh.png"), last_plot(), dpi=300)
+
+# Wide format to save as csv
+asinh1_wide <- asinh1 %>%
+  pivot_wider(
+    id_cols = c("ROI_ID", "cell_ID", "ObjectNumber", "Location_Center_X", "Location_Center_Y",
+                "Number_Object_Number", "AreaShape_Area",
+                "AreaShape_MajorAxisLength", "AreaShape_Perimeter",
+                "ImageNumber", "filename","ExpGroup", "MouseID"),
+    names_from = "Marker",
+    values_from = "Asinh1"
+  )
+# Raw asinh values without zscore or scaling
+asinh1_final <- asinh1_wide %>% left_join(domains, by= c("cell_ID"))
+
+if (saveCSV) {
+  file_path = paste0(output_path, "/", current_date,
+                     "xenoncorr_asinh.csv")
+  
+  write.csv(asinh1_final, row.names = F, file_path)
+  testaccuracy = read.csv(file_path)
+  print(all.equal(testaccuracy, asinh1_final , check.attributes=FALSE))
+  print("Saved")
+  print(Sys.time())
+}
+```
+
+```{r}
+# Zscores of asinh
+# Plot
+
+ggplot(asinh1, aes(x= Marker, y= zscore))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))
+
+ggsave(file.path(output_path, "boxplot_asinh_zscore.png"), last_plot(), dpi=300)
+
+# Wide format for saving as csv 
+asinh1_zscore_wide <- asinh1 %>%
+  pivot_wider(
+    id_cols = c("ROI_ID", "cell_ID", "ObjectNumber", "Location_Center_X", "Location_Center_Y",
+                "Number_Object_Number", "AreaShape_Area",
+                "AreaShape_MajorAxisLength", "AreaShape_Perimeter",
+                "ImageNumber", "filename","ExpGroup", "MouseID"),
+    names_from = "Marker",
+    values_from = "zscore"
+  )
+asinh1_zscore_final <- asinh1_zscore_wide %>% left_join(domains, by= c("cell_ID"))
+
+if (saveCSV) {
+  file_path = paste0(output_path, "/", current_date,
+                     "xenoncorr_asinh_zscores.csv")
+  
+  write.csv(asinh1_zscore_final, row.names = F, file_path)
+  testaccuracy = read.csv(file_path)
+  print(all.equal(testaccuracy, asinh1_zscore_final , check.attributes=FALSE))
+  print("Saved")
+  print(Sys.time())
+}
+```
+
+```{r}
+# Xiaofei's scaling code +  different thresholds for specific markers 
+# Apply 99th scaling instead of zscore after xenon correction and arcsinh
+
+normalise.stack = function(csvt, thres, spec_marker= NULL , spec_thres = NULL, perctl){
+  for (Ch in 1:ncol(csvt)){
+    print(names(csvt[Ch]))
+    
+    #Specify marker and threshold if you need different thresholds for specific markers 
+    current_thres <- if(!is.null(spec_marker) && names(csvt)[Ch] == spec_marker) spec_thres else thres
+    
+    m = subset(csvt, csvt[,Ch]> current_thres)
+    factor1 = extract.normfactor(m, normCh=Ch, probs=perctl)
+    print(factor1)
+    csvt[,Ch] = csvt[,Ch]*factor1
+  }
+  return(csvt)
+}
+
+```
+
+```{r}
+# Apply 99th scaling to asing values 
+
+excl_cols = c("ObjectNumber", "Location_Center_X", "Location_Center_Y",
+                "Number_Object_Number", "AreaShape_Area",
+                "AreaShape_MajorAxisLength", "AreaShape_Perimeter",
+                "ImageNumber", "filename","ExpGroup", "MouseID", "ROI_ID", "cell_ID")
+
+excludeds = asinh1_wide %>% select(all_of(excl_cols))
+asinh1_temp <- asinh1_wide %>% select(-all_of(excl_cols))
+  
+#You can add specific markers with specific thresholds by changing NULL 
+asinh1_temp = normalise.stack(csvt = asinh1_temp,
+                               thres = THRESHOLD,
+                               #spec_marker = NULL ,
+                               #spec_thres = NULL,
+                               perctl = c(0.99))
+
+
+cd_asinh_scaled = cbind(asinh1_temp, excludeds)
+
+#Plot 
+cd_asinh_scaled %>%
+  pivot_longer(cols= starts_with("MI_"),
+               names_to = "Marker",
+               values_to = "Value") %>%
+  # filter tech markers if you want to
+  filter(!Marker %in% tech_markers) %>%
+  ggplot(aes(x= Marker, y= Value))+
+  geom_boxplot()+
+  theme_bw()+
+  theme(axis.text.x = element_text(angle = 45, hjust=1))
+
+ggsave(file.path(output_path, "boxplot_asinh_scaled.png"), last_plot(), dpi=300)
+
+
+#Add domain columns for final dataset
+asinh_scaled_final <- cd_asinh_scaled %>% left_join(domains, by= c("cell_ID"))
+
+if (saveCSV) {
+  file_path = paste0(output_path, "/", current_date,
+                     "xenoncorr_asinh_scaled_data_",
+                     sub(pattern = "0\\.", replacement = "", x = "001"),
+                     "threshold.csv")
+  
+  write.csv(asinh_scaled_final, row.names = F, file_path)
+  testaccuracy = read.csv(file_path)
+  print(all.equal(testaccuracy, asinh_scaled_final, check.attributes = FALSE))
+  print("Normalised, concatenated and scaled file saved")
+  print(Sys.time())
+}
+```
